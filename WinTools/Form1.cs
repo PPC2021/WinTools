@@ -49,12 +49,8 @@ public class Form1 : Form
 
 	private System.Windows.Forms.Timer soundTimer;
 
-	private SoundState soundState = SoundState.Unknown;
-
-	private bool soundBusy;
-
-	[System.Runtime.InteropServices.DllImport("user32.dll")]
-	private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+	/// <summary>Keeps every playback device muted while on (runs for the life of the app).</summary>
+	private readonly SoundControl sound = new SoundControl();
 
 	private readonly AutoResetEvent wake = new AutoResetEvent(initialState: false);
 
@@ -188,6 +184,7 @@ public class Form1 : Form
 
 	private void LoadSettingsIntoUi()
 	{
+		sound.KeepMuted = settings.KeepMuted;
 		use24Hour = settings.Use24Hour;
 		use24HourCheckBox.Checked = settings.Use24Hour;
 		ApplyClockFormat();
@@ -225,6 +222,7 @@ public class Form1 : Form
 		settings.BreakMinutes = (int)breakMinutesUpDown.Value;
 		settings.TimeZoneId = zoneId;
 		settings.Use24Hour = use24Hour;
+		settings.KeepMuted = sound.KeepMuted;
 		settings.Save();
 	}
 
@@ -428,57 +426,41 @@ public class Form1 : Form
 		return TimeZoneInfo.ConvertTime(DateTime.SpecifyKind(target, DateTimeKind.Unspecified), zone, TimeZoneInfo.Local);
 	}
 
-	// ---------- Sound (Windows Audio service) - independent of keep-alive ----------
+	// ---------- Sound: keep muted (no admin) - independent of keep-alive ----------
 
 	private void RefreshSound()
 	{
-		if (soundBusy)
+		bool keep = sound.KeepMuted;
+		string text;
+		if (keep)
 		{
-			return;
-		}
-		soundState = SoundControl.GetState();
-		bool on = soundState == SoundState.On;
-		((Control)soundLabel).Text = SoundControl.Describe(soundState);
-		((Control)soundLabel).ForeColor = on ? SystemColors.ControlText : Color.Red;
-		((Control)soundButton).Text = on ? "Turn sound off" : "Turn sound on";
-		traySoundItem.Checked = !on;
-	}
-
-	private void ToggleSound()
-	{
-		if (soundBusy)
-		{
-			return;
-		}
-		bool turnOn = soundState != SoundState.On;
-		soundBusy = true;
-		((Control)soundButton).Enabled = false;
-		((Control)soundButton).Text = turnOn ? "Turning on..." : "Turning off...";
-		new Thread((ThreadStart)delegate
-		{
-			int code;
-			bool accepted = SoundControl.RequestElevated(turnOn, out code);
-			if (!IsHandleCreated)
+			text = (sound.DeviceCount == 0) ? "Sound: Kept muted (no playback devices now)" : "Sound: MUTED - kept muted";
+			int n = sound.RemuteCount;
+			if (n > 0)
 			{
-				return;
+				text = text + " (re-muted " + n + ((n == 1) ? " time)" : " times)");
 			}
-			BeginInvoke((MethodInvoker)delegate
-			{
-				soundBusy = false;
-				((Control)soundButton).Enabled = true;
-				RefreshSound();
-				if (accepted && code != 0)
-				{
-					MessageBox.Show(this, "Couldn't turn sound " + (turnOn ? "on" : "off") + ". Changing the Windows Audio service needs an administrator account.", "WinTools", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-				}
-			});
-		})
+		}
+		else
 		{
-			IsBackground = true,
-			Name = "WinTools sound"
-		}.Start();
+			text = "Sound: On";
+		}
+		((Control)soundLabel).Text = text;
+		((Control)soundLabel).ForeColor = keep ? Color.Red : SystemColors.ControlText;
+		((Control)soundButton).Text = keep ? "Unmute sound" : "Mute sound (keep muted)";
+		traySoundItem.Checked = keep;
 	}
 
+	private void SetKeepMuted(bool on)
+	{
+		if (on)
+		{
+			sound.ResetCount();
+		}
+		sound.KeepMuted = on;
+		SaveSettings();
+		RefreshSound();
+	}
 	/// <summary>Portable copy: install for this user and hand over to the installed copy.</summary>
 	private void InstallOnThisPc()
 	{
@@ -654,6 +636,8 @@ public class Form1 : Form
 			keepAliveActive = false;
 		}
 		notifyIcon.Visible = false;
+		// Leaves devices as they are: a kept mute stays muted after WinTools exits.
+		sound.Dispose();
 	}
 
 	// ---------- Monitor ----------
@@ -1087,31 +1071,25 @@ public class Form1 : Form
 		((Control)soundLabel).Name = "soundLabel";
 		((Control)soundLabel).TabIndex = 9;
 		((Control)soundLabel).Text = "Sound:";
-		((ButtonBase)soundButton).FlatStyle = FlatStyle.System;
 		((Control)soundButton).Location = new Point(358, 392);
 		((Control)soundButton).Name = "soundButton";
 		((Control)soundButton).Size = new Size(178, 28);
 		((Control)soundButton).TabIndex = 9;
-		((Control)soundButton).Text = "Turn sound off";
+		((Control)soundButton).Text = "Mute sound (keep muted)";
 		((Control)soundButton).Click += delegate
 		{
-			ToggleSound();
+			SetKeepMuted(!sound.KeepMuted);
 		};
-		((Control)soundButton).HandleCreated += delegate
-		{
-			// UAC shield on the button (BCM_SETSHIELD).
-			SendMessage(((Control)soundButton).Handle, 0x160C, IntPtr.Zero, (IntPtr)1);
-		};
-		soundTimer.Interval = 3000;
+		soundTimer.Interval = 1000;
 		soundTimer.Tick += delegate
 		{
 			RefreshSound();
 		};
 		soundTimer.Start();
-		traySoundItem.Text = "Sound off (silence alarms)";
+		traySoundItem.Text = "Keep sound muted (silence alarms)";
 		traySoundItem.Click += delegate
 		{
-			ToggleSound();
+			SetKeepMuted(!sound.KeepMuted);
 		};
 		trayInstallItem.Text = "Install on this PC...";
 		trayInstallItem.Visible = !SelfInstall.IsRunningInstalled;

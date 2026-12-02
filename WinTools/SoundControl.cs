@@ -1,157 +1,302 @@
 using System;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.ServiceProcess;
-using System.Windows.Forms;
+using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace WinTools;
 
-public enum SoundState
-{
-	On,
-	/// <summary>Windows Audio is disabled (stays off after reboot until turned back on).</summary>
-	Off,
-	/// <summary>Stopped but not disabled; Windows may start it again.</summary>
-	Stopped,
-	Unknown
-}
-
 /// <summary>
-/// Turns all PC sound off/on by disabling/enabling the Windows Audio service (Audiosrv).
-/// Unlike muting, nothing can turn it back on: it stays off when WinTools closes and
-/// after a reboot. Works on physical machines and in RDP sessions (Remote Audio).
-/// Changing it needs admin rights, so the window/tray toggle runs
-/// "WinTools.exe --sound off|on" elevated (UAC prompt).
-/// Independent of keep-alive.
+/// "Keep sound muted": mutes every active playback device (speakers, headphones,
+/// RDP Remote Audio) and checks again several times a second, re-muting anything
+/// that gets unmuted (by an app, Windows, or a new device such as an RDP reconnect).
+/// No admin rights needed. Independent of keep-alive.
 /// </summary>
-internal static class SoundControl
+internal sealed class SoundControl : IDisposable
 {
-	private const string ServiceName = "Audiosrv";
+	private const int CheckIntervalMs = 250;
 
-	public static SoundState GetState()
+	private readonly Thread thread;
+
+	private readonly ManualResetEvent stop = new ManualResetEvent(initialState: false);
+
+	private volatile bool keepMuted;
+
+	private int remuteCount;
+
+	private volatile int deviceCount = -1;
+
+	private volatile bool allMuted;
+
+	/// <summary>Set to true to mute and keep everything muted; false unmutes once and stops enforcing.</summary>
+	public bool KeepMuted
 	{
-		try
+		get
 		{
-			using ServiceController sc = new ServiceController(ServiceName);
-			if (sc.StartType == ServiceStartMode.Disabled)
+			return keepMuted;
+		}
+		set
+		{
+			if (keepMuted == value)
 			{
-				return SoundState.Off;
+				return;
 			}
-			return (sc.Status == ServiceControllerStatus.Running || sc.Status == ServiceControllerStatus.StartPending) ? SoundState.On : SoundState.Stopped;
-		}
-		catch (Exception)
-		{
-			return SoundState.Unknown;
-		}
-	}
-
-	public static string Describe(SoundState state)
-	{
-		switch (state)
-		{
-		case SoundState.On:
-			return "Sound: On";
-		case SoundState.Off:
-			return "Sound: OFF (Windows Audio disabled)";
-		case SoundState.Stopped:
-			return "Sound: Off (Windows Audio stopped)";
-		default:
-			return "Sound: unknown";
-		}
-	}
-
-	/// <summary>Does the change; must run elevated. Returns an error message, or null on success.</summary>
-	public static string SetEnabled(bool on)
-	{
-		try
-		{
-			if (on)
+			keepMuted = value;
+			if (value)
 			{
-				RunSc("config " + ServiceName + " start= auto");
-				using ServiceController sc = new ServiceController(ServiceName);
-				if (sc.Status != ServiceControllerStatus.Running)
-				{
-					sc.Start();
-					sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
-				}
+				justEnabled = true;
 			}
 			else
 			{
-				// Disable first so nothing can start it again, then stop it (and its dependents).
-				RunSc("config " + ServiceName + " start= disabled");
-				using ServiceController sc = new ServiceController(ServiceName);
-				StopWithDependents(sc);
+				pendingUnmute = true;
 			}
-			return null;
-		}
-		catch (Exception ex)
-		{
-			return ex.Message;
 		}
 	}
 
-	private static void StopWithDependents(ServiceController sc)
+	private volatile bool pendingUnmute;
+
+	/// <summary>Just turned on: the first mute isn't counted as a re-mute.</summary>
+	private volatile bool justEnabled;
+
+	/// <summary>How many times something unmuted a device and WinTools muted it again.</summary>
+	public int RemuteCount => Volatile.Read(ref remuteCount);
+
+	/// <summary>Active playback devices seen at the last check (-1 before the first check).</summary>
+	public int DeviceCount => deviceCount;
+
+	/// <summary>All active playback devices were muted at the last check.</summary>
+	public bool AllMuted => allMuted;
+
+	public SoundControl()
 	{
-		sc.Refresh();
-		if (sc.Status == ServiceControllerStatus.Stopped)
+		thread = new Thread(Run)
 		{
-			return;
-		}
-		foreach (ServiceController dep in sc.DependentServices)
+			IsBackground = true,
+			Name = "WinTools sound"
+		};
+		thread.SetApartmentState(ApartmentState.MTA);
+		thread.Start();
+	}
+
+	private void Run()
+	{
+		bool first = true;
+		while (!stop.WaitOne(first ? 0 : CheckIntervalMs))
 		{
-			using (dep)
+			first = false;
+			try
 			{
-				dep.Refresh();
-				if (dep.Status != ServiceControllerStatus.Stopped && dep.CanStop)
-				{
-					dep.Stop();
-					dep.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
-				}
+				Check();
+			}
+			catch (Exception)
+			{
+				// Audio service restarting or no devices: try again next tick.
+				deviceCount = 0;
 			}
 		}
-		sc.Stop();
-		sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
 	}
 
-	private static void RunSc(string arguments)
+	private void Check()
 	{
-		using Process p = Process.Start(new ProcessStartInfo("sc.exe", arguments)
-		{
-			CreateNoWindow = true,
-			UseShellExecute = false,
-			RedirectStandardOutput = true
-		});
-		string output = p.StandardOutput.ReadToEnd();
-		p.WaitForExit();
-		if (p.ExitCode != 0)
-		{
-			throw new InvalidOperationException("sc " + arguments + " failed (" + p.ExitCode + "): " + output.Trim());
-		}
-	}
-
-	/// <summary>
-	/// Runs "WinTools.exe --sound on|off" elevated and waits for it.
-	/// Returns false if the user declined the UAC prompt.
-	/// </summary>
-	public static bool RequestElevated(bool on, out int exitCode)
-	{
-		exitCode = -1;
+		bool enforce = keepMuted;
+		bool unmute = pendingUnmute && !enforce;
+		bool firstPass = enforce && justEnabled;
+		IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+		IMMDeviceCollection devices = null;
 		try
 		{
-			using Process p = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--sound " + (on ? "on" : "off"))
+			Marshal.ThrowExceptionForHR(enumerator.EnumAudioEndpoints(EDataFlow.eRender, DEVICE_STATE_ACTIVE, out devices));
+			Marshal.ThrowExceptionForHR(devices.GetCount(out uint count));
+			bool everyMuted = count > 0;
+			for (uint i = 0; i < count; i++)
 			{
-				UseShellExecute = true,
-				Verb = "runas",
-				WindowStyle = ProcessWindowStyle.Hidden
-			});
-			p.WaitForExit();
-			exitCode = p.ExitCode;
-			return true;
+				IMMDevice device = null;
+				object o = null;
+				try
+				{
+					if (devices.Item(i, out device) != 0)
+					{
+						continue;
+					}
+					Guid iid = typeof(IAudioEndpointVolume).GUID;
+					if (device.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out o) != 0)
+					{
+						continue;
+					}
+					IAudioEndpointVolume volume = (IAudioEndpointVolume)o;
+					volume.GetMute(out bool muted);
+					Guid context = Guid.Empty;
+					if (enforce && !muted)
+					{
+						volume.SetMute(true, ref context);
+						if (!firstPass)
+						{
+							Interlocked.Increment(ref remuteCount);
+						}
+						muted = true;
+					}
+					else if (unmute && muted)
+					{
+						volume.SetMute(false, ref context);
+						muted = false;
+					}
+					everyMuted &= muted;
+				}
+				finally
+				{
+					if (o != null)
+					{
+						Marshal.ReleaseComObject(o);
+					}
+					if (device != null)
+					{
+						Marshal.ReleaseComObject(device);
+					}
+				}
+			}
+			deviceCount = (int)count;
+			allMuted = everyMuted;
+			if (unmute)
+			{
+				pendingUnmute = false;
+			}
+			if (firstPass)
+			{
+				justEnabled = false;
+			}
 		}
-		catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+		finally
 		{
-			// The user said No to UAC.
-			return false;
+			if (devices != null)
+			{
+				Marshal.ReleaseComObject(devices);
+			}
+			Marshal.ReleaseComObject(enumerator);
 		}
+	}
+
+	public void ResetCount()
+	{
+		Interlocked.Exchange(ref remuteCount, 0);
+	}
+
+	public void Dispose()
+	{
+		stop.Set();
+		thread.Join(1000);
+		stop.Dispose();
+	}
+
+	// ---------- Core Audio interop ----------
+
+	private const uint DEVICE_STATE_ACTIVE = 1;
+
+	private const int CLSCTX_ALL = 23;
+
+	private enum EDataFlow
+	{
+		eRender,
+		eCapture,
+		eAll
+	}
+
+	[ComImport]
+	[Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+	private class MMDeviceEnumeratorComObject
+	{
+	}
+
+	[ComImport]
+	[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
+	[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+	private interface IMMDeviceEnumerator
+	{
+		[PreserveSig]
+		int EnumAudioEndpoints(EDataFlow dataFlow, uint stateMask, out IMMDeviceCollection devices);
+
+		[PreserveSig]
+		int GetDefaultAudioEndpoint(EDataFlow dataFlow, int role, out IMMDevice endpoint);
+
+		[PreserveSig]
+		int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
+
+		[PreserveSig]
+		int RegisterEndpointNotificationCallback(IntPtr client);
+
+		[PreserveSig]
+		int UnregisterEndpointNotificationCallback(IntPtr client);
+	}
+
+	[ComImport]
+	[Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
+	[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+	private interface IMMDeviceCollection
+	{
+		[PreserveSig]
+		int GetCount(out uint count);
+
+		[PreserveSig]
+		int Item(uint index, out IMMDevice device);
+	}
+
+	[ComImport]
+	[Guid("D666063F-1587-4E43-81F1-B948E807363F")]
+	[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+	private interface IMMDevice
+	{
+		[PreserveSig]
+		int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object anInterface);
+
+		[PreserveSig]
+		int OpenPropertyStore(int access, out IntPtr properties);
+
+		[PreserveSig]
+		int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+
+		[PreserveSig]
+		int GetState(out uint state);
+	}
+
+	[ComImport]
+	[Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
+	[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+	private interface IAudioEndpointVolume
+	{
+		[PreserveSig]
+		int RegisterControlChangeNotify(IntPtr notify);
+
+		[PreserveSig]
+		int UnregisterControlChangeNotify(IntPtr notify);
+
+		[PreserveSig]
+		int GetChannelCount(out uint count);
+
+		[PreserveSig]
+		int SetMasterVolumeLevel(float levelDb, ref Guid eventContext);
+
+		[PreserveSig]
+		int SetMasterVolumeLevelScalar(float level, ref Guid eventContext);
+
+		[PreserveSig]
+		int GetMasterVolumeLevel(out float levelDb);
+
+		[PreserveSig]
+		int GetMasterVolumeLevelScalar(out float level);
+
+		[PreserveSig]
+		int SetChannelVolumeLevel(uint channel, float levelDb, ref Guid eventContext);
+
+		[PreserveSig]
+		int SetChannelVolumeLevelScalar(uint channel, float level, ref Guid eventContext);
+
+		[PreserveSig]
+		int GetChannelVolumeLevel(uint channel, out float levelDb);
+
+		[PreserveSig]
+		int GetChannelVolumeLevelScalar(uint channel, out float level);
+
+		[PreserveSig]
+		int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid eventContext);
+
+		[PreserveSig]
+		int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
 	}
 }

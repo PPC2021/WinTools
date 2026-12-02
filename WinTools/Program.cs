@@ -25,7 +25,6 @@ internal static class Program
 	///   WinTools.exe --login-item on|off|status
 	///   WinTools.exe --install             install for this user (start at sign-in) and run it
 	///   WinTools.exe --uninstall
-	///   WinTools.exe --sound on|off|status  all PC sound on/off (Windows Audio service; on/off need admin)
 	/// </summary>
 	[STAThread]
 	private static int Main(string[] args)
@@ -34,11 +33,6 @@ internal static class Program
 		if (li >= 0)
 		{
 			return LoginItemCommand(li + 1 < args.Length ? args[li + 1] : "status");
-		}
-		int si = Array.IndexOf(args, "--sound");
-		if (si >= 0)
-		{
-			return SoundCommand(si + 1 < args.Length ? args[si + 1] : "status");
 		}
 		if (Array.IndexOf(args, "--install") >= 0)
 		{
@@ -80,25 +74,6 @@ internal static class Program
 		Application.SetCompatibleTextRenderingDefault(false);
 		Application.Run(new Form1(startInTray, showEvent));
 		GC.KeepAlive(mutex);
-		return 0;
-	}
-
-	/// <summary>WinTools.exe --sound on|off|status (on/off need an elevated prompt).</summary>
-	private static int SoundCommand(string action)
-	{
-		AttachConsole(-1);
-		Console.WriteLine();
-		if (action == "on" || action == "off")
-		{
-			string error = SoundControl.SetEnabled(action == "on");
-			if (error != null)
-			{
-				Console.Error.WriteLine("Sound " + action + " failed: " + error + " (run it from an elevated prompt)");
-				Console.WriteLine(SoundControl.Describe(SoundControl.GetState()));
-				return 1;
-			}
-		}
-		Console.WriteLine(SoundControl.Describe(SoundControl.GetState()));
 		return 0;
 	}
 
