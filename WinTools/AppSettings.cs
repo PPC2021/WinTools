@@ -38,6 +38,9 @@ internal sealed class AppSettings
 
 	public bool Use24Hour = true;
 
+	/// <summary>Keep every playback device muted (re-applied at launch).</summary>
+	public bool KeepMuted;
+
 	/// <summary>The schedule's time zone (falls back to the Windows zone if the id is unknown).</summary>
 	public static TimeZoneInfo ResolveZone(string id)
 	{
@@ -138,6 +141,9 @@ internal sealed class AppSettings
 				case "Use24Hour":
 					bool.TryParse(value, out s.Use24Hour);
 					break;
+				case "KeepMuted":
+					bool.TryParse(value, out s.KeepMuted);
+					break;
 				}
 			}
 		}
@@ -163,6 +169,7 @@ internal sealed class AppSettings
 			sb.AppendLine("BreakMinutes=" + BreakMinutes.ToString(CultureInfo.InvariantCulture));
 			sb.AppendLine("TimeZone=" + TimeZoneId);
 			sb.AppendLine("Use24Hour=" + Use24Hour);
+			sb.AppendLine("KeepMuted=" + KeepMuted);
 			File.WriteAllText(FilePath, sb.ToString());
 		}
 		catch (Exception)

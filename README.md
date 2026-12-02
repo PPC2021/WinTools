@@ -95,6 +95,14 @@ in the tray; use **Quit** to exit.
   ("Break ends in 14:32", also on the button and the tray tooltip). **End Break** resumes early.
 - **End Day**: like a break, but until your next working-hours start (e.g. "Day ended - resumes
   Mon 8:00 AM"), or midnight if the schedule is off or has no days. **Resume** undoes it.
+- **Mute sound (keep muted)** (also **Keep sound muted** in the tray menu): silences *all* sound,
+  for example alarm dings you don't want. It mutes every playback device (speakers, headphones,
+  RDP *Remote Audio*) and checks four times a second: if anything unmutes it (an app, Windows,
+  a new device after an RDP reconnect), it's muted again straight away, and the window shows how
+  many times that happened. No admin rights needed. The setting is remembered, so it carries on
+  after you close the window and after sign-in/reboot (WinTools starts at sign-in). While
+  WinTools is fully quit the mute stays, but nothing re-mutes. **Unmute sound** turns it off.
+  It's separate from keep-alive.
 - **Open WinTools at sign-in** / **Start keep-alive when WinTools launches**: see above.
 - All settings are remembered between launches.
 

@@ -41,6 +41,17 @@ public class Form1 : Form
 
 	private ToolStripMenuItem trayInstallItem;
 
+	private Label soundLabel;
+
+	private Button soundButton;
+
+	private ToolStripMenuItem traySoundItem;
+
+	private System.Windows.Forms.Timer soundTimer;
+
+	/// <summary>Keeps every playback device muted while on (runs for the life of the app).</summary>
+	private readonly SoundControl sound = new SoundControl();
+
 	private readonly AutoResetEvent wake = new AutoResetEvent(initialState: false);
 
 	private readonly EventWaitHandle showEvent;
@@ -162,6 +173,7 @@ public class Form1 : Form
 		loading = true;
 		InitializeComponent();
 		LoadSettingsIntoUi();
+		RefreshSound();
 		loading = false;
 		ApplyScheduleFromUi();
 		SetStatus(Run ? "Status: Started" : "Status: Stopped", "Idle Time: ", onBreak: false, TrayState.Stopped);
@@ -172,6 +184,7 @@ public class Form1 : Form
 
 	private void LoadSettingsIntoUi()
 	{
+		sound.KeepMuted = settings.KeepMuted;
 		use24Hour = settings.Use24Hour;
 		use24HourCheckBox.Checked = settings.Use24Hour;
 		ApplyClockFormat();
@@ -209,6 +222,7 @@ public class Form1 : Form
 		settings.BreakMinutes = (int)breakMinutesUpDown.Value;
 		settings.TimeZoneId = zoneId;
 		settings.Use24Hour = use24Hour;
+		settings.KeepMuted = sound.KeepMuted;
 		settings.Save();
 	}
 
@@ -412,6 +426,41 @@ public class Form1 : Form
 		return TimeZoneInfo.ConvertTime(DateTime.SpecifyKind(target, DateTimeKind.Unspecified), zone, TimeZoneInfo.Local);
 	}
 
+	// ---------- Sound: keep muted (no admin) - independent of keep-alive ----------
+
+	private void RefreshSound()
+	{
+		bool keep = sound.KeepMuted;
+		string text;
+		if (keep)
+		{
+			text = (sound.DeviceCount == 0) ? "Sound: Kept muted (no playback devices now)" : "Sound: MUTED - kept muted";
+			int n = sound.RemuteCount;
+			if (n > 0)
+			{
+				text = text + " (re-muted " + n + ((n == 1) ? " time)" : " times)");
+			}
+		}
+		else
+		{
+			text = "Sound: On";
+		}
+		((Control)soundLabel).Text = text;
+		((Control)soundLabel).ForeColor = keep ? Color.Red : SystemColors.ControlText;
+		((Control)soundButton).Text = keep ? "Unmute sound" : "Mute sound (keep muted)";
+		traySoundItem.Checked = keep;
+	}
+
+	private void SetKeepMuted(bool on)
+	{
+		if (on)
+		{
+			sound.ResetCount();
+		}
+		sound.KeepMuted = on;
+		SaveSettings();
+		RefreshSound();
+	}
 	/// <summary>Portable copy: install for this user and hand over to the installed copy.</summary>
 	private void InstallOnThisPc()
 	{
@@ -543,6 +592,7 @@ public class Form1 : Form
 		bool onBreak = OnBreak;
 		trayBreakItem.Text = onBreak ? (dayEnded ? "Resume" : "End Break") : "Take a Break (" + (int)breakMinutesUpDown.Value + " min)";
 		trayEndDayItem.Enabled = !onBreak;
+		RefreshSound();
 	}
 
 	private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
@@ -586,6 +636,8 @@ public class Form1 : Form
 			keepAliveActive = false;
 		}
 		notifyIcon.Visible = false;
+		// Leaves devices as they are: a kept mute stays muted after WinTools exits.
+		sound.Dispose();
 	}
 
 	// ---------- Monitor ----------
@@ -755,6 +807,10 @@ public class Form1 : Form
 		trayBreakItem = new ToolStripMenuItem();
 		trayEndDayItem = new ToolStripMenuItem();
 		trayInstallItem = new ToolStripMenuItem();
+		traySoundItem = new ToolStripMenuItem();
+		soundLabel = new Label();
+		soundButton = new Button();
+		soundTimer = new System.Windows.Forms.Timer(components);
 		installButton = new Button();
 		trayQuitItem = new ToolStripMenuItem();
 		((Control)this).SuspendLayout();
@@ -941,14 +997,14 @@ public class Form1 : Form
 			EndDay();
 		};
 		((Control)loginCheckBox).AutoSize = true;
-		((Control)loginCheckBox).Location = new Point(16, 398);
+		((Control)loginCheckBox).Location = new Point(16, 438);
 		((Control)loginCheckBox).Name = "loginCheckBox";
 		((Control)loginCheckBox).TabIndex = 8;
 		((Control)loginCheckBox).Text = "Open WinTools at sign-in (runs in the system tray)";
 		((ButtonBase)loginCheckBox).UseVisualStyleBackColor = true;
 		loginCheckBox.CheckedChanged += loginCheckBox_CheckedChanged;
 		((Control)startOnLaunchCheckBox).AutoSize = true;
-		((Control)startOnLaunchCheckBox).Location = new Point(16, 422);
+		((Control)startOnLaunchCheckBox).Location = new Point(16, 462);
 		((Control)startOnLaunchCheckBox).Name = "startOnLaunchCheckBox";
 		((Control)startOnLaunchCheckBox).TabIndex = 9;
 		((Control)startOnLaunchCheckBox).Text = "Start keep-alive when WinTools launches";
@@ -976,7 +1032,7 @@ public class Form1 : Form
 		((Control)timeZoneComboBox).TabIndex = 10;
 		timeZoneComboBox.SelectedIndexChanged += timeZoneComboBox_SelectedIndexChanged;
 		((Control)use24HourCheckBox).AutoSize = true;
-		((Control)use24HourCheckBox).Location = new Point(16, 446);
+		((Control)use24HourCheckBox).Location = new Point(16, 486);
 		((Control)use24HourCheckBox).Name = "use24HourCheckBox";
 		((Control)use24HourCheckBox).TabIndex = 10;
 		((Control)use24HourCheckBox).Text = "Use 24-hour clock (13:30 instead of 1:30 PM)";
@@ -1009,6 +1065,32 @@ public class Form1 : Form
 		{
 			EndDay();
 		};
+		((Control)soundLabel).AutoSize = true;
+		((Control)soundLabel).Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+		((Control)soundLabel).Location = new Point(16, 398);
+		((Control)soundLabel).Name = "soundLabel";
+		((Control)soundLabel).TabIndex = 9;
+		((Control)soundLabel).Text = "Sound:";
+		((Control)soundButton).Location = new Point(358, 392);
+		((Control)soundButton).Name = "soundButton";
+		((Control)soundButton).Size = new Size(178, 28);
+		((Control)soundButton).TabIndex = 9;
+		((Control)soundButton).Text = "Mute sound (keep muted)";
+		((Control)soundButton).Click += delegate
+		{
+			SetKeepMuted(!sound.KeepMuted);
+		};
+		soundTimer.Interval = 1000;
+		soundTimer.Tick += delegate
+		{
+			RefreshSound();
+		};
+		soundTimer.Start();
+		traySoundItem.Text = "Keep sound muted (silence alarms)";
+		traySoundItem.Click += delegate
+		{
+			SetKeepMuted(!sound.KeepMuted);
+		};
 		trayInstallItem.Text = "Install on this PC...";
 		trayInstallItem.Visible = !SelfInstall.IsRunningInstalled;
 		trayInstallItem.Click += delegate
@@ -1016,7 +1098,7 @@ public class Form1 : Form
 			ShowFromTray();
 			InstallOnThisPc();
 		};
-		((Control)installButton).Location = new Point(386, 418);
+		((Control)installButton).Location = new Point(386, 458);
 		((Control)installButton).Name = "installButton";
 		((Control)installButton).Size = new Size(150, 28);
 		((Control)installButton).TabIndex = 11;
@@ -1032,7 +1114,7 @@ public class Form1 : Form
 		{
 			Quit();
 		};
-		trayMenu.Items.AddRange(new ToolStripItem[9]
+		trayMenu.Items.AddRange(new ToolStripItem[11]
 		{
 			trayOpenItem,
 			new ToolStripSeparator(),
@@ -1040,6 +1122,8 @@ public class Form1 : Form
 			trayAlwaysActiveItem,
 			trayBreakItem,
 			trayEndDayItem,
+			new ToolStripSeparator(),
+			traySoundItem,
 			new ToolStripSeparator(),
 			trayInstallItem,
 			trayQuitItem
@@ -1053,10 +1137,12 @@ public class Form1 : Form
 		((ContainerControl)this).AutoScaleDimensions = new SizeF(7f, 15f);
 		((ContainerControl)this).AutoScaleMode = AutoScaleMode.Font;
 		((Control)this).Font = new Font("Segoe UI", 9f);
-		((Form)this).ClientSize = new Size(552, 480);
+		((Form)this).ClientSize = new Size(552, 520);
 		((Control)this).Controls.Add((Control)(object)use24HourCheckBox);
 		((Control)this).Controls.Add((Control)(object)startOnLaunchCheckBox);
 		((Control)this).Controls.Add((Control)(object)loginCheckBox);
+		((Control)this).Controls.Add((Control)(object)soundButton);
+		((Control)this).Controls.Add((Control)(object)soundLabel);
 		((Control)this).Controls.Add((Control)(object)installButton);
 		((Control)this).Controls.Add((Control)(object)endDayButton);
 		((Control)this).Controls.Add((Control)(object)takeBreakButton);
