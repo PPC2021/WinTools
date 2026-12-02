@@ -41,6 +41,21 @@ public class Form1 : Form
 
 	private ToolStripMenuItem trayInstallItem;
 
+	private Label soundLabel;
+
+	private Button soundButton;
+
+	private ToolStripMenuItem traySoundItem;
+
+	private System.Windows.Forms.Timer soundTimer;
+
+	private SoundState soundState = SoundState.Unknown;
+
+	private bool soundBusy;
+
+	[System.Runtime.InteropServices.DllImport("user32.dll")]
+	private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
 	private readonly AutoResetEvent wake = new AutoResetEvent(initialState: false);
 
 	private readonly EventWaitHandle showEvent;
@@ -162,6 +177,7 @@ public class Form1 : Form
 		loading = true;
 		InitializeComponent();
 		LoadSettingsIntoUi();
+		RefreshSound();
 		loading = false;
 		ApplyScheduleFromUi();
 		SetStatus(Run ? "Status: Started" : "Status: Stopped", "Idle Time: ", onBreak: false, TrayState.Stopped);
@@ -412,6 +428,57 @@ public class Form1 : Form
 		return TimeZoneInfo.ConvertTime(DateTime.SpecifyKind(target, DateTimeKind.Unspecified), zone, TimeZoneInfo.Local);
 	}
 
+	// ---------- Sound (Windows Audio service) - independent of keep-alive ----------
+
+	private void RefreshSound()
+	{
+		if (soundBusy)
+		{
+			return;
+		}
+		soundState = SoundControl.GetState();
+		bool on = soundState == SoundState.On;
+		((Control)soundLabel).Text = SoundControl.Describe(soundState);
+		((Control)soundLabel).ForeColor = on ? SystemColors.ControlText : Color.Red;
+		((Control)soundButton).Text = on ? "Turn sound off" : "Turn sound on";
+		traySoundItem.Checked = !on;
+	}
+
+	private void ToggleSound()
+	{
+		if (soundBusy)
+		{
+			return;
+		}
+		bool turnOn = soundState != SoundState.On;
+		soundBusy = true;
+		((Control)soundButton).Enabled = false;
+		((Control)soundButton).Text = turnOn ? "Turning on..." : "Turning off...";
+		new Thread((ThreadStart)delegate
+		{
+			int code;
+			bool accepted = SoundControl.RequestElevated(turnOn, out code);
+			if (!IsHandleCreated)
+			{
+				return;
+			}
+			BeginInvoke((MethodInvoker)delegate
+			{
+				soundBusy = false;
+				((Control)soundButton).Enabled = true;
+				RefreshSound();
+				if (accepted && code != 0)
+				{
+					MessageBox.Show(this, "Couldn't turn sound " + (turnOn ? "on" : "off") + ". Changing the Windows Audio service needs an administrator account.", "WinTools", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+				}
+			});
+		})
+		{
+			IsBackground = true,
+			Name = "WinTools sound"
+		}.Start();
+	}
+
 	/// <summary>Portable copy: install for this user and hand over to the installed copy.</summary>
 	private void InstallOnThisPc()
 	{
@@ -543,6 +610,7 @@ public class Form1 : Form
 		bool onBreak = OnBreak;
 		trayBreakItem.Text = onBreak ? (dayEnded ? "Resume" : "End Break") : "Take a Break (" + (int)breakMinutesUpDown.Value + " min)";
 		trayEndDayItem.Enabled = !onBreak;
+		RefreshSound();
 	}
 
 	private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
@@ -755,6 +823,10 @@ public class Form1 : Form
 		trayBreakItem = new ToolStripMenuItem();
 		trayEndDayItem = new ToolStripMenuItem();
 		trayInstallItem = new ToolStripMenuItem();
+		traySoundItem = new ToolStripMenuItem();
+		soundLabel = new Label();
+		soundButton = new Button();
+		soundTimer = new System.Windows.Forms.Timer(components);
 		installButton = new Button();
 		trayQuitItem = new ToolStripMenuItem();
 		((Control)this).SuspendLayout();
@@ -941,14 +1013,14 @@ public class Form1 : Form
 			EndDay();
 		};
 		((Control)loginCheckBox).AutoSize = true;
-		((Control)loginCheckBox).Location = new Point(16, 398);
+		((Control)loginCheckBox).Location = new Point(16, 438);
 		((Control)loginCheckBox).Name = "loginCheckBox";
 		((Control)loginCheckBox).TabIndex = 8;
 		((Control)loginCheckBox).Text = "Open WinTools at sign-in (runs in the system tray)";
 		((ButtonBase)loginCheckBox).UseVisualStyleBackColor = true;
 		loginCheckBox.CheckedChanged += loginCheckBox_CheckedChanged;
 		((Control)startOnLaunchCheckBox).AutoSize = true;
-		((Control)startOnLaunchCheckBox).Location = new Point(16, 422);
+		((Control)startOnLaunchCheckBox).Location = new Point(16, 462);
 		((Control)startOnLaunchCheckBox).Name = "startOnLaunchCheckBox";
 		((Control)startOnLaunchCheckBox).TabIndex = 9;
 		((Control)startOnLaunchCheckBox).Text = "Start keep-alive when WinTools launches";
@@ -976,7 +1048,7 @@ public class Form1 : Form
 		((Control)timeZoneComboBox).TabIndex = 10;
 		timeZoneComboBox.SelectedIndexChanged += timeZoneComboBox_SelectedIndexChanged;
 		((Control)use24HourCheckBox).AutoSize = true;
-		((Control)use24HourCheckBox).Location = new Point(16, 446);
+		((Control)use24HourCheckBox).Location = new Point(16, 486);
 		((Control)use24HourCheckBox).Name = "use24HourCheckBox";
 		((Control)use24HourCheckBox).TabIndex = 10;
 		((Control)use24HourCheckBox).Text = "Use 24-hour clock (13:30 instead of 1:30 PM)";
@@ -1009,6 +1081,38 @@ public class Form1 : Form
 		{
 			EndDay();
 		};
+		((Control)soundLabel).AutoSize = true;
+		((Control)soundLabel).Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+		((Control)soundLabel).Location = new Point(16, 398);
+		((Control)soundLabel).Name = "soundLabel";
+		((Control)soundLabel).TabIndex = 9;
+		((Control)soundLabel).Text = "Sound:";
+		((ButtonBase)soundButton).FlatStyle = FlatStyle.System;
+		((Control)soundButton).Location = new Point(358, 392);
+		((Control)soundButton).Name = "soundButton";
+		((Control)soundButton).Size = new Size(178, 28);
+		((Control)soundButton).TabIndex = 9;
+		((Control)soundButton).Text = "Turn sound off";
+		((Control)soundButton).Click += delegate
+		{
+			ToggleSound();
+		};
+		((Control)soundButton).HandleCreated += delegate
+		{
+			// UAC shield on the button (BCM_SETSHIELD).
+			SendMessage(((Control)soundButton).Handle, 0x160C, IntPtr.Zero, (IntPtr)1);
+		};
+		soundTimer.Interval = 3000;
+		soundTimer.Tick += delegate
+		{
+			RefreshSound();
+		};
+		soundTimer.Start();
+		traySoundItem.Text = "Sound off (silence alarms)";
+		traySoundItem.Click += delegate
+		{
+			ToggleSound();
+		};
 		trayInstallItem.Text = "Install on this PC...";
 		trayInstallItem.Visible = !SelfInstall.IsRunningInstalled;
 		trayInstallItem.Click += delegate
@@ -1016,7 +1120,7 @@ public class Form1 : Form
 			ShowFromTray();
 			InstallOnThisPc();
 		};
-		((Control)installButton).Location = new Point(386, 418);
+		((Control)installButton).Location = new Point(386, 458);
 		((Control)installButton).Name = "installButton";
 		((Control)installButton).Size = new Size(150, 28);
 		((Control)installButton).TabIndex = 11;
@@ -1032,7 +1136,7 @@ public class Form1 : Form
 		{
 			Quit();
 		};
-		trayMenu.Items.AddRange(new ToolStripItem[9]
+		trayMenu.Items.AddRange(new ToolStripItem[11]
 		{
 			trayOpenItem,
 			new ToolStripSeparator(),
@@ -1040,6 +1144,8 @@ public class Form1 : Form
 			trayAlwaysActiveItem,
 			trayBreakItem,
 			trayEndDayItem,
+			new ToolStripSeparator(),
+			traySoundItem,
 			new ToolStripSeparator(),
 			trayInstallItem,
 			trayQuitItem
@@ -1053,10 +1159,12 @@ public class Form1 : Form
 		((ContainerControl)this).AutoScaleDimensions = new SizeF(7f, 15f);
 		((ContainerControl)this).AutoScaleMode = AutoScaleMode.Font;
 		((Control)this).Font = new Font("Segoe UI", 9f);
-		((Form)this).ClientSize = new Size(552, 480);
+		((Form)this).ClientSize = new Size(552, 520);
 		((Control)this).Controls.Add((Control)(object)use24HourCheckBox);
 		((Control)this).Controls.Add((Control)(object)startOnLaunchCheckBox);
 		((Control)this).Controls.Add((Control)(object)loginCheckBox);
+		((Control)this).Controls.Add((Control)(object)soundButton);
+		((Control)this).Controls.Add((Control)(object)soundLabel);
 		((Control)this).Controls.Add((Control)(object)installButton);
 		((Control)this).Controls.Add((Control)(object)endDayButton);
 		((Control)this).Controls.Add((Control)(object)takeBreakButton);

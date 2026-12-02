@@ -95,6 +95,12 @@ in the tray; use **Quit** to exit.
   ("Break ends in 14:32", also on the button and the tray tooltip). **End Break** resumes early.
 - **End Day**: like a break, but until your next working-hours start (e.g. "Day ended - resumes
   Mon 8:00 AM"), or midnight if the schedule is off or has no days. **Resume** undoes it.
+- **Turn sound off / on** (also **Sound off** in the tray menu): silences *all* sound on the PC,
+  for example alarm dings you don't want, by disabling the Windows Audio service. Unlike muting,
+  nothing can turn it back on: it stays off when WinTools closes and after a reboot, until you
+  click **Turn sound on**. It's separate from keep-alive. It needs admin rights, so Windows asks
+  (UAC) each time. Works on physical PCs and in RDP sessions (it also stops *Remote Audio*).
+  From a script: `WinTools.exe --sound off|on|status` in an elevated prompt.
 - **Open WinTools at sign-in** / **Start keep-alive when WinTools launches**: see above.
 - All settings are remembered between launches.
 
